@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -257,6 +258,61 @@ func TestStreamingInput(t *testing.T) {
 		}
 		t.Log("Test streaming input")
 	})
+}
+
+type blockingWorker struct {
+	id      int
+	release <-chan struct{}
+}
+
+func (w blockingWorker) Run(ctx context.Context) interface{} {
+	if w.release != nil {
+		<-w.release
+	}
+	return w.id
+}
+
+func TestBackPressure(t *testing.T) {
+	ctx := context.Background()
+	poolSize := 10
+	total := 1000
+	inputChan := make(chan WorkFunction)
+	output := Process(ctx, inputChan, &Options{PoolSize: poolSize, OutChannelBuffer: 10})
+
+	release := make(chan struct{})
+	var accepted int64
+	go func() {
+		for i := 0; i < total; i++ {
+			w := blockingWorker{id: i}
+			if i == 0 {
+				// The head of the queue blocks until released.
+				w.release = release
+			}
+			inputChan <- w
+			atomic.AddInt64(&accepted, 1)
+		}
+		close(inputChan)
+	}()
+
+	// Give the producer ample time to push as much as Process will accept.
+	time.Sleep(200 * time.Millisecond)
+	// At most poolSize items may be in flight, plus one held by the dispatcher
+	// while it waits for a free slot.
+	if got := atomic.LoadInt64(&accepted); got > int64(poolSize+1) {
+		t.Fatalf("expected back pressure to limit accepted inputs to %d, got %d", poolSize+1, got)
+	}
+
+	close(release)
+	expected := 0
+	for out := range output {
+		if out.Value.(int) != expected {
+			t.Fatalf("expected %d, got %d", expected, out.Value)
+		}
+		expected++
+	}
+	if expected != total {
+		t.Fatalf("expected %d outputs, got %d", total, expected)
+	}
 }
 
 func BenchmarkOC(b *testing.B) {
