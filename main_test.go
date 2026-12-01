@@ -3,7 +3,6 @@ package orderedconcurrently
 import (
 	"context"
 	"math/rand"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -173,11 +172,13 @@ func TestSortedData(t *testing.T) {
 		for out := range output {
 			res = append(res, out.Value.(loadWorker))
 		}
-		isSorted := sort.SliceIsSorted(res, func(i, j int) bool {
-			return res[i] < res[j]
-		})
-		if !isSorted {
-			t.Error("output is not sorted")
+		if len(res) != max {
+			t.Errorf("unexpected output count %d", len(res))
+		}
+		for i, v := range res {
+			if int(v) != i*2 {
+				t.Errorf("output %d: expected %d, got %d", i, i*2, v)
+			}
 		}
 		t.Log("Test if response is sorted")
 	})
@@ -201,11 +202,13 @@ func TestSortedDataMultiple(t *testing.T) {
 			for out := range output {
 				res = append(res, out.Value.(loadWorker))
 			}
-			isSorted := sort.SliceIsSorted(res, func(i, j int) bool {
-				return res[i] < res[j]
-			})
-			if !isSorted {
-				t.Error("output is not sorted")
+			if len(res) != max {
+				t.Errorf("unexpected output count %d", len(res))
+			}
+			for i, v := range res {
+				if int(v) != i*2 {
+					t.Errorf("output %d: expected %d, got %d", i, i*2, v)
+				}
 			}
 			t.Log("Test if response is sorted")
 		})
@@ -228,10 +231,9 @@ func TestStreamingInput(t *testing.T) {
 				case <-done:
 					return
 				case <-ticker.C:
-					inputChan <- zeroLoadWorker(input)
 					wg.Add(1)
+					inputChan <- zeroLoadWorker(input)
 					input++
-				default:
 				}
 			}
 		}()
@@ -250,11 +252,13 @@ func TestStreamingInput(t *testing.T) {
 		done <- true
 		close(inputChan)
 		wg.Wait()
-		isSorted := sort.SliceIsSorted(res, func(i, j int) bool {
-			return res[i] < res[j]
-		})
-		if !isSorted {
-			t.Error("output is not sorted")
+		if len(res) == 0 {
+			t.Errorf("unexpected output count %d", len(res))
+		}
+		for i, v := range res {
+			if int(v) != i*2 {
+				t.Errorf("output %d: expected %d, got %d", i, i*2, v)
+			}
 		}
 		t.Log("Test streaming input")
 	})
@@ -315,49 +319,60 @@ func TestBackPressure(t *testing.T) {
 	}
 }
 
-func BenchmarkOC(b *testing.B) {
-	max := 100000
+func benchmarkProcess(max int, work func(int) WorkFunction) {
 	inputChan := make(chan WorkFunction)
 	output := Process(context.Background(), inputChan, &Options{PoolSize: 10, OutChannelBuffer: 10})
 	go func() {
-		for work := 0; work < max; work++ {
-			inputChan <- zeroLoadWorker(work)
+		for i := 0; i < max; i++ {
+			inputChan <- work(i)
 		}
 		close(inputChan)
 	}()
 	for out := range output {
 		_ = out
 	}
+}
+
+func BenchmarkOC(b *testing.B) {
+	benchmarkProcess(b.N, func(i int) WorkFunction { return zeroLoadWorker(i) })
 }
 
 func BenchmarkOCLoad(b *testing.B) {
-	max := 10
-	inputChan := make(chan WorkFunction)
-	output := Process(context.Background(), inputChan, &Options{PoolSize: 10, OutChannelBuffer: 10})
-	go func() {
-		for work := 0; work < max; work++ {
-			inputChan <- loadWorker(work)
-		}
-		close(inputChan)
-	}()
-	for out := range output {
-		_ = out
-	}
+	benchmarkProcess(b.N, func(i int) WorkFunction { return loadWorker(i) })
 }
 
 func BenchmarkOC2(b *testing.B) {
-	for i := 0; i < 100; i++ {
-		max := 1000
-		inputChan := make(chan WorkFunction)
-		output := Process(context.Background(), inputChan, &Options{PoolSize: 10, OutChannelBuffer: 10})
-		go func() {
-			for work := 0; work < max; work++ {
-				inputChan <- zeroLoadWorker(work)
+	for i := 0; i < b.N; i++ {
+		benchmarkProcess(1000, func(i int) WorkFunction { return zeroLoadWorker(i) })
+	}
+}
+
+func TestContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	inputChan := make(chan WorkFunction)
+	output := Process(ctx, inputChan, nil)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case inputChan <- zeroLoadWorker(i):
+			case <-ctx.Done():
+				return
 			}
-			close(inputChan)
-		}()
-		for out := range output {
-			_ = out
+		}
+	}()
+	out := <-output
+	_ = out.Remaining()
+	cancel()
+	// The output channel must close even though input is never closed.
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case _, ok := <-output:
+			if !ok {
+				return
+			}
+		case <-timeout:
+			t.Fatal("output channel not closed after context cancel")
 		}
 	}
 }
