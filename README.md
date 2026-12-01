@@ -28,6 +28,9 @@ func (w loadWorker) Run(ctx context.Context) interface{} {
 	return w * 2
 }
 ```
+## Back pressure
+At most `PoolSize` items are in flight at any time (accepted from the input channel but not yet sent to the output channel). If the item at the head of the queue is slow, `Process` stops reading from the input channel once that window is full, instead of buffering completed results without bound.
+
 ## Demo 
 [Go Playground](https://go.dev/play/p/60b_x0YHzYu)
 

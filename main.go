@@ -36,6 +36,13 @@ func Process(ctx context.Context, inputChan <-chan WorkFunction, options *Option
 		}
 		processChan := make(chan *processInput, options.PoolSize)
 		aggregatorChan := make(chan *processInput, options.PoolSize)
+		// inFlight bounds the number of items that have been accepted from
+		// inputChan but not yet emitted on outputChan. A slot is acquired before
+		// an item is dispatched to the pool and released once it is sent to
+		// outputChan. This provides back pressure: a slow item at the head of the
+		// queue stops new input from being consumed once the window is full,
+		// rather than letting completed items accumulate in the heap unbounded.
+		inFlight := make(chan struct{}, options.PoolSize)
 
 		// Go routine to print data in order
 		go func() {
@@ -54,12 +61,14 @@ func Process(ctx context.Context, inputChan <-chan WorkFunction, options *Option
 						break
 					}
 					outputChan <- OrderedOutput{Value: heap.Pop(outputHeap).(*processInput).value, Remaining: remaining}
+					<-inFlight
 					current++
 				}
 			}
 
 			for outputHeap.Len() > 0 {
 				outputChan <- OrderedOutput{Value: heap.Pop(outputHeap).(*processInput).value, Remaining: remaining}
+				<-inFlight
 			}
 		}()
 
@@ -90,6 +99,7 @@ func Process(ctx context.Context, inputChan <-chan WorkFunction, options *Option
 			}()
 			var order uint64
 			for input := range inputChan {
+				inFlight <- struct{}{}
 				processChan <- &processInput{workFn: input, order: order}
 				order++
 			}
