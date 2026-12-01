@@ -70,10 +70,9 @@ func main() {
 			case <-done:
 				return
 			case <-ticker.C:
-				inputChan <- loadWorker(input)
 				wg.Add(1)
+				inputChan <- loadWorker(input)
 				input++
-			default:
 			}
 		}
 	}()
